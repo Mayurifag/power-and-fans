@@ -1,0 +1,17 @@
+---
+opt_in_rules:
+  - array_init
+  - async_without_await
+  - contains_over_filter_is_empty
+  - discarded_notification_center_observer
+  - empty_collection_literal
+  - empty_count
+  - empty_string
+  - fatal_error_message
+  - force_unwrapping
+  - implicitly_unwrapped_optional
+  - no_empty_block
+  - non_overridable_class_declaration
+  - sorted_imports
+  - unowned_variable_capture
+  - unused_parameter
