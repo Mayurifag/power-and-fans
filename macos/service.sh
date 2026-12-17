@@ -9,7 +9,7 @@ state=/private/var/run/$label
 
 case "$1" in
 install)
-  plutil -lint "$label.plist"
+  plutil -lint "macos/$label.plist"
   .build/dota-fans status
   ;;
 uninstall) ;;
@@ -25,7 +25,7 @@ fi
 
 if [ "$1" = install ]; then
   install -o root -g wheel -m 755 .build/dota-fans "$binary"
-  install -o root -g wheel -m 644 "$label.plist" "$plist"
+  install -o root -g wheel -m 644 "macos/$label.plist" "$plist"
   launchctl bootstrap system "$plist"
   launchctl print "system/$label" >/dev/null
 else
