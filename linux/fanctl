@@ -2,6 +2,7 @@
 """Quiet daily fan control for FEVM FAEX9, BIOS 1.04, EC 1.6."""
 
 import argparse
+import fcntl
 import os
 import signal
 import socket
@@ -12,6 +13,7 @@ from pathlib import Path
 
 EC = "/sys/kernel/debug/ec/ec0/io"
 UNIT = "faex9-fan-quiet"
+RECOVERY = Path(f"/run/{UNIT}.pending")
 FAN_REGISTERS = (0x33, 0x34)
 CURVE = ((50, 15), (60, 25), (70, 45), (75, 65), (80, 100))
 POLL_SECONDS = 2
@@ -68,6 +70,13 @@ def write_fans(fd, value):
         raise errors[0]
 
 
+def restore_fans(fd):
+    write_fans(fd, 0)
+    if read_controls(fd) != (0, 0):
+        raise OSError("Firmware automatic fan control was not restored")
+    RECOVERY.unlink()
+
+
 def telemetry(fd, sensors):
     # Tachometer bytes can tear while the controller updates them.
     for _ in range(3):
@@ -108,6 +117,7 @@ def run_controller(fd, sensors, initial_temperature):
     decrease_at = time.monotonic() + COOLDOWN_SECONDS
     logged_duty = None
     logged_at = 0
+    RECOVERY.touch(mode=0o600, exist_ok=False)
     try:
         while not stopped:
             temperature, rpm = telemetry(fd, sensors)
@@ -121,7 +131,7 @@ def run_controller(fd, sensors, initial_temperature):
                 logged_duty, logged_at = duty, now
             time.sleep(POLL_SECONDS)
     finally:
-        write_fans(fd, 0)
+        restore_fans(fd)
 
 
 def main():
@@ -133,6 +143,10 @@ def main():
     if args.action in ("quiet", "auto"):
         operation = "enable" if args.action == "quiet" else "disable"
         subprocess.run(["systemctl", operation, "--now", UNIT + ".service"], check=True)
+        if args.action == "quiet":
+            return
+    restoring = args.action in ("auto", "restore")
+    if restoring and not RECOVERY.exists():
         return
     if Path("/sys/devices/virtual/dmi/id/product_name").read_text().strip() != "FAEX9":
         parser.error("This tool is calibrated only for FEVM FAEX9")
@@ -147,21 +161,27 @@ def main():
         subprocess.run(["modprobe", "ec_sys", "write_support=1"], check=True)
     with open(EC, "rb" if args.action == "status" else "r+b", buffering=0) as ec:
         fd = ec.fileno()
+        if args.action != "status":
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                parser.error("Another fan control operation is active")
         if os.pread(fd, 2, 0) != b"\x01\x06":
             parser.error("This tool is calibrated only for EC firmware 1.6")
-        if args.action == "restore":
-            write_fans(fd, 0)
+        if restoring:
+            if not RECOVERY.exists():
+                return
+            restore_fans(fd)
             print("Firmware automatic fan control restored", flush=True)
             return
-        sensors = []
-        names = set()
+        inputs = {"k10temp": [], "amdgpu": []}
         for path in Path("/sys/class/hwmon").glob("hwmon*"):
             name = (path / "name").read_text().strip()
-            if name in ("k10temp", "amdgpu"):
-                names.add(name)
-                sensors.extend(path.glob("temp*_input"))
-        if names != {"k10temp", "amdgpu"} or not sensors:
+            if name in inputs:
+                inputs[name].extend(path.glob("temp*_input"))
+        if not all(inputs.values()):
             parser.error("Required CPU/GPU temperature sensors unavailable")
+        sensors = [sensor for group in inputs.values() for sensor in group]
         if args.action == "run":
             if read_controls(fd) != (0, 0):
                 parser.error("Another manual fan override is active")
