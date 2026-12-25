@@ -1,16 +1,40 @@
 binary := .build/dota-fans
-sources := $(wildcard macos/Sources/*.swift)
-header := macos/Sources/SMCMessage.h
-toolchain = $(patsubst %/usr/bin/swift,%,$(shell xcrun --find swift))
-flags := -swift-version 6 -warnings-as-errors -strict-concurrency=complete -import-bridging-header $(header)
+sources := $(wildcard macos/Sources/*.c)
+headers := $(wildcard macos/Sources/*.h)
+warnings := -std=c23 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Wformat=2 -Werror \
+	-Wstrict-prototypes -Wmissing-prototypes -Wcast-qual -Wundef -Wvla -Wwrite-strings -Wfloat-equal
+mac_flags := $(warnings) -D_DARWIN_C_SOURCE -arch arm64 -mcpu=apple-m1
+optimize := -O3 -flto -ffp-contract=off -fstack-protector-strong
+cppcheck := cppcheck --std=c23 --enable=warning,style,performance,portability --check-level=exhaustive --error-exitcode=1
+archive := .build/power-and-fans.tar.gz
 
-.PHONY: build status install uninstall lint
+.PHONY: build status install uninstall lint linux cppcheck package
 
 build: $(binary)
 
-$(binary): $(sources) $(header) Makefile
+$(binary): $(sources) $(headers) Makefile
 	mkdir -p .build
-	swiftc $(flags) -O -whole-module-optimization $(sources) -o $@
+	clang $(mac_flags) $(optimize) $(sources) -framework IOKit -o $@
+
+linux:
+	$(MAKE) -C linux
+
+package:
+	mkdir -p .build/linux .build/windows
+	x86_64-linux-gnu-gcc $(warnings) $(optimize) -static-pie -s linux/fanctl.c -lm -o .build/linux/fanctl
+	x86_64-w64-mingw32-gcc $(warnings) $(optimize) -static -s -Wl,--no-insert-timestamp windows/energy.c \
+		-lpowrprof -lwbemuuid -lole32 -loleaut32 -luuid -o .build/windows/energy.exe
+	chmod 755 .build/linux/fanctl .build/windows/energy.exe
+	install -m 755 linux/install.sh linux/faex9-fans .build/linux/
+	install -m 644 linux/faex9-fan-quiet.service .build/linux/
+	awk '{ sub(/\r$$/, ""); printf "%s\r\n", $$0 }' windows/energy.cmd > .build/windows/energy.cmd
+	chmod 644 .build/windows/energy.cmd
+	tar --mtime=@0 --owner=0 --group=0 --numeric-owner -czf $(archive).tmp -C .build \
+		linux/install.sh linux/faex9-fans linux/faex9-fan-quiet.service linux/fanctl \
+		windows/energy.cmd windows/energy.exe
+	tar -tzf $(archive).tmp
+	mv $(archive).tmp $(archive)
+	sha256sum $(archive)
 
 status: build
 	$(binary) status
@@ -21,34 +45,18 @@ install: build
 uninstall:
 	sudo /bin/sh macos/service.sh uninstall
 
-.build/swiftformat: repo := nicklockwood/SwiftFormat
-.build/swiftformat: release := 0.64.8
-.build/swiftformat: asset := swiftformat.zip
-.build/swiftformat: digest := 0e72c4bbd35c795723fcb1d9baf672eecac1a9569fed1bd8afc2f79f0c0ce67b
-.build/swiftlint: repo := realm/SwiftLint
-.build/swiftlint: release := 0.65.1
-.build/swiftlint: asset := portable_swiftlint.zip
-.build/swiftlint: digest := c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0
+cppcheck:
+	$(cppcheck) --library=posix $(sources) linux/fanctl.c
+	$(cppcheck) --platform=win64 windows/energy.c
 
-.build/swiftformat .build/swiftlint: Makefile
-	mkdir -p .build
-	gh release download $(release) -R $(repo) -p $(asset) -O $@.zip --clobber
-	printf '%s  %s\n' $(digest) $@.zip | shasum -a 256 -c -
-	unzip -oq $@.zip $(@F) -d .build
-	touch $@
-	rm $@.zip
-
-lint: .build/swiftformat .build/swiftlint
-	swiftc $(flags) -typecheck $(sources)
-	xcrun swift-format lint --strict --recursive macos/Sources
-	.build/swiftformat --lint --cache ignore macos/Sources
-	TOOLCHAIN_DIR="$(toolchain)" .build/swiftlint lint --strict --no-cache macos/Sources
-	$$(xcrun --find clang) -isysroot "$$(xcrun --show-sdk-path)" -std=c17 -Weverything -Werror -fsyntax-only -x c $(header)
+lint:
+	clang $(mac_flags) -fsyntax-only $(sources)
+	clang $(mac_flags) --analyze -Xanalyzer -analyzer-werror -Xanalyzer -analyzer-output=text $(sources)
+	$$(xcrun --find clang) -isysroot "$$(xcrun --show-sdk-path)" -std=c17 -Weverything -Werror -fsyntax-only -x c $(headers)
+	xcrun clang-format --dry-run --Werror $(sources) $(headers) linux/*.c windows/*.c
 	shellcheck macos/service.sh linux/install.sh linux/faex9-fans
 	shfmt -i 2 -d macos/service.sh linux/install.sh linux/faex9-fans
-	ruff check linux/fanctl windows/energy
-	ruff format --check linux/fanctl windows/energy
 	plutil -lint macos/local.dota-fans.plist
-	yamllint .swiftlint.yml .github
+	yamllint .github
 	actionlint
 	codespell macos linux windows Makefile *.md .github

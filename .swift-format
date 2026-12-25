@@ -1,9 +1,0 @@
-{
-  "indentation": { "spaces": 4 },
-  "multiElementCollectionTrailingCommas": false,
-  "rules": {
-    "NeverForceUnwrap": true,
-    "NeverUseForceTry": true,
-    "NeverUseImplicitlyUnwrappedOptionals": true
-  }
-}
